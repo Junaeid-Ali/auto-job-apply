@@ -36,16 +36,30 @@ export interface Vault {
   data: string;
 }
 
+// Deriving the key is deliberately slow, so remember it for the current passphrase.
+let cache: { pass: string; salt: Uint8Array<ArrayBuffer>; key: CryptoKey } | null = null;
+
+async function keyFor(passphrase: string, salt?: Uint8Array<ArrayBuffer>) {
+  if (cache && cache.pass === passphrase && (!salt || toB64(salt) === toB64(cache.salt))) return cache;
+  const s = salt ?? crypto.getRandomValues(new Uint8Array(16));
+  cache = { pass: passphrase, salt: s, key: await deriveKey(passphrase, s) };
+  return cache;
+}
+
 export async function encryptJson(value: unknown, passphrase: string): Promise<Vault> {
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const key = await deriveKey(passphrase, salt);
+  const { salt, key } = await keyFor(passphrase);
+  const iv = crypto.getRandomValues(new Uint8Array(12)); // fresh IV for every save
   const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, enc.encode(JSON.stringify(value)));
   return { v: 1, salt: toB64(salt), iv: toB64(iv), data: toB64(data) };
 }
 
 export async function decryptJson<T>(vault: Vault, passphrase: string): Promise<T> {
-  const key = await deriveKey(passphrase, fromB64(vault.salt));
+  const { key } = await keyFor(passphrase, fromB64(vault.salt));
   const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromB64(vault.iv) }, key, fromB64(vault.data));
   return JSON.parse(dec.decode(plain)) as T;
+}
+
+/** Forget the cached key (when the app is locked). */
+export function clearKeyCache() {
+  cache = null;
 }

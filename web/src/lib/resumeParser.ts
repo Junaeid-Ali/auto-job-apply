@@ -215,22 +215,26 @@ export function parseResumeText(text: string, source: ProfileSource): Partial<Pr
   };
 }
 
-/** Merge parsed data into an existing profile without wiping what the user typed. */
+/**
+ * Merge freshly imported data into the profile. The new file wins for every field it
+ * actually contains (so uploading an updated CV updates the profile); fields it lacks keep
+ * what was there. Skills from all imported sources are combined.
+ */
 export function mergeProfile(cur: Profile, incoming: Partial<Profile>): Profile {
-  const pick = <T,>(a: T, b: T | undefined): T => (b !== undefined && b !== "" && !(Array.isArray(b) && b.length === 0) ? b : a);
+  const str = (a: string, b?: string) => (b && b.trim() ? b.trim() : a);
   return {
     ...cur,
-    name: cur.name || incoming.name || "",
-    email: cur.email || incoming.email || "",
-    phone: cur.phone || incoming.phone || "",
-    location: cur.location || incoming.location || "",
-    headline: cur.headline || incoming.headline || "",
-    summary: cur.summary || incoming.summary || "",
-    skills: Array.from(new Set([...cur.skills, ...(incoming.skills ?? [])])),
-    yearsExperience: Math.max(cur.yearsExperience, incoming.yearsExperience ?? 0),
-    experience: cur.experience.length ? cur.experience : pick(cur.experience, incoming.experience),
-    education: cur.education.length ? cur.education : pick(cur.education, incoming.education),
-    links: { ...incoming.links, ...cur.links },
+    name: str(cur.name, incoming.name),
+    email: str(cur.email, incoming.email),
+    phone: str(cur.phone, incoming.phone),
+    location: str(cur.location, incoming.location),
+    headline: str(cur.headline, incoming.headline),
+    summary: str(cur.summary, incoming.summary),
+    skills: Array.from(new Set([...(incoming.skills ?? []), ...cur.skills])),
+    yearsExperience: incoming.yearsExperience ? incoming.yearsExperience : cur.yearsExperience,
+    experience: incoming.experience?.length ? incoming.experience : cur.experience,
+    education: incoming.education?.length ? incoming.education : cur.education,
+    links: { ...cur.links, ...Object.fromEntries(Object.entries(incoming.links ?? {}).filter(([, v]) => v)) },
     sources: Array.from(new Set([...cur.sources, ...(incoming.sources ?? [])])),
     updatedAt: new Date().toISOString(),
   };

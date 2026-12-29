@@ -1,5 +1,5 @@
 import { useRef, useState, type DragEvent } from "react";
-import { addLog, setState, useStore } from "../lib/store";
+import { addLog, emptyState, setState, useStore } from "../lib/store";
 import { extractText, mergeProfile, parseResumeText, readAsDataUrl } from "../lib/resumeParser";
 import { aiParseProfile, friendlyError, hasAi } from "../lib/ai";
 import { matchAll } from "../lib/agents";
@@ -52,7 +52,8 @@ export default function ProfilePage() {
       if (hasAi()) {
         setBusy("AI is reading your profile…");
         try {
-          parsed = { ...(await aiParseProfile(text)), sources: [source] };
+          // AI reads the content; the built-in parser still picks up profile links
+          parsed = { ...(await aiParseProfile(text)), links: parseResumeText(text, source).links, sources: [source] };
           usedAi = true;
         } catch (e) {
           addLog("System", "warn", `AI parsing failed (${friendlyError(e)}); used the built-in parser.`);
@@ -90,8 +91,22 @@ export default function ProfilePage() {
           <h1>My Profile</h1>
           <p className="muted">Import your details once. The agents use them to match jobs and fill in applications.</p>
         </div>
-        <div className="chips">
-          {profile.sources.map((s) => <span key={s} className="badge good">✓ {s === "bdjobs" ? "BD Jobs" : s === "linkedin" ? "LinkedIn" : s}</span>)}
+        <div className="row">
+          <div className="chips">
+            {profile.sources.map((s) => <span key={s} className="badge good">✓ {s === "bdjobs" ? "BD Jobs" : s === "linkedin" ? "LinkedIn" : s}</span>)}
+          </div>
+          {(profile.name || profile.skills.length > 0) && (
+            <button
+              className="btn sm danger"
+              onClick={() => {
+                if (!confirm("Clear your profile (name, skills, experience, education and the stored resume file)? Jobs and applications are kept.")) return;
+                setState((s) => ({ ...s, profile: emptyState().profile }));
+                setMsg(null);
+              }}
+            >
+              Clear profile
+            </button>
+          )}
         </div>
       </div>
 

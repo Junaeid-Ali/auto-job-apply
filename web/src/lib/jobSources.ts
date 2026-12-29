@@ -128,6 +128,8 @@ export async function searchAll(query: string, prefs: Preferences, helperOnline:
       out.errors.push(`${SOURCE_INFO[src].label}: ${(r.reason as Error)?.message ?? r.reason}`);
     }
   });
+  // Never keep a job whose link isn't a normal web address (defence against bad feed data)
+  out.jobs = out.jobs.filter((j) => /^https?:\/\//i.test(j.url));
   if (!helperOnline && list.some((s) => SOURCE_INFO[s].needsHelper)) {
     out.errors.push("BD Jobs and LinkedIn need the Local Helper running on your computer (see Settings → Local Helper).");
   }

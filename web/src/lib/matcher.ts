@@ -3,6 +3,20 @@ import { extractSkills } from "./skills";
 
 const lc = (s: string) => s.toLowerCase();
 
+/** Normalise job-title wording so "Front-end Engineer" and "Frontend Developer" compare equal. */
+export function normTitle(s: string): string {
+  return lc(s)
+    .replace(/front[\s-]?end/g, "frontend")
+    .replace(/back[\s-]?end/g, "backend")
+    .replace(/full[\s-]?stack/g, "fullstack")
+    .replace(/\b(software )?(engineer|programmer|dev)\b/g, "developer")
+    .replace(/\bsr\.?(?=\s)/g, "senior")
+    .replace(/\bjr\.?(?=\s)/g, "junior")
+    .replace(/[^a-z0-9+#. ]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 /** Rule-based match score (0-100). Used always; AI can refine it on request. */
 export function scoreJob(job: Job, profile: Profile, prefs: Preferences): MatchResult {
   const reasons: string[] = [];
@@ -25,11 +39,12 @@ export function scoreJob(job: Job, profile: Profile, prefs: Preferences): MatchR
   if (matchedSkills.length) reasons.push(`Matches ${matchedSkills.length} of your skills: ${matchedSkills.slice(0, 5).join(", ")}`);
 
   // 2) Title / keywords — up to 25 points
-  const titleWords = new Set(lc(job.title).split(/[^a-z0-9+#.]+/).filter((w) => w.length > 2));
-  const wanted = [...prefs.keywords, ...profile.headline.split(/[,|/]/)].map((k) => lc(k.trim())).filter(Boolean);
+  const jobTitle = normTitle(job.title);
+  const titleWords = new Set(jobTitle.split(" ").filter((w) => w.length > 2));
+  const wanted = [...prefs.keywords, ...profile.headline.split(/[,|/]/)].map((k) => normTitle(k)).filter(Boolean);
   let titlePts = 0;
   for (const k of wanted) {
-    if (lc(job.title).includes(k)) {
+    if (jobTitle.includes(k)) {
       titlePts = 25;
       reasons.push(`Title matches “${k}”`);
       break;
@@ -83,7 +98,8 @@ export function scoreJob(job: Job, profile: Profile, prefs: Preferences): MatchR
 
   // Salary floor (only when the posting states a salary in the same style, e.g. BD Jobs "Tk. 30000 - 40000")
   let salaryPts = 0;
-  if (prefs.minSalary > 0 && job.salary) {
+  // Only compare when the posting is in Taka, the currency the minimum is entered in
+  if (prefs.minSalary > 0 && job.salary && /tk|bdt|৳|taka/i.test(job.salary)) {
     const nums = (job.salary.replace(/,/g, "").match(/\d+(\.\d+)?\s*k?/gi) ?? []).map((n) => parseFloat(n) * (/k/i.test(n) ? 1000 : 1));
     const top = Math.max(0, ...nums);
     if (top > 0 && top < prefs.minSalary) {

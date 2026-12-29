@@ -1,11 +1,12 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { updateApplication, useStore } from "../lib/store";
-import { applyOne, writeLetter } from "../lib/agents";
+import { applyOne, openForManualApply, writeLetter } from "../lib/agents";
+import { helperHealth } from "../lib/helper";
 import { hasAi } from "../lib/ai";
 import { Empty, JobSummary } from "../components/ui";
 import type { Application } from "../lib/types";
 
-function ReviewItem({ app, autoSubmit }: { app: Application; autoSubmit: boolean }) {
+function ReviewItem({ app, autoSubmit, onMessage }: { app: Application; autoSubmit: boolean; onMessage: (m: string) => void }) {
   const [busy, setBusy] = useState("");
   const [letter, setLetter] = useState(app.coverLetter);
   const dirty = letter !== app.coverLetter;
@@ -22,8 +23,9 @@ function ReviewItem({ app, autoSubmit }: { app: Application; autoSubmit: boolean
   const applyNow = async () => {
     setBusy("Applying…");
     updateApplication(app.id, { coverLetter: letter, status: "approved" });
-    await applyOne({ ...app, coverLetter: letter, status: "approved" }, { autoSubmit });
+    const msg = await applyOne({ ...app, coverLetter: letter, status: "approved" }, { autoSubmit });
     setBusy("");
+    onMessage(msg);
   };
 
   return (
@@ -46,17 +48,45 @@ function ReviewItem({ app, autoSubmit }: { app: Application; autoSubmit: boolean
   );
 }
 
+function ApprovedItem({ app }: { app: Application }) {
+  return (
+    <div className="card row">
+      <div style={{ flex: 1, minWidth: 200 }}>
+        <strong>{app.job.title}</strong>
+        <div className="small muted">{app.job.company} · {app.match.score}% match{app.applyMethod === "manual" ? " · opened for manual apply" : ""}</div>
+      </div>
+      <button className="btn sm ghost" onClick={() => updateApplication(app.id, { status: "ready" })}>Back to queue</button>
+      <button className="btn sm" onClick={() => openForManualApply(app)}>Open & copy letter ↗</button>
+      <button className="btn sm good" onClick={() => updateApplication(app.id, { status: "applied", applyMethod: app.applyMethod ?? "manual" })}>✓ Mark as applied</button>
+    </div>
+  );
+}
+
 export default function ReviewPage() {
   const appMap = useStore((s) => s.applications);
   const apps = Object.values(appMap);
   const [autoSubmit, setAutoSubmit] = useState(true);
   const [sending, setSending] = useState(false);
+  const [helperOn, setHelperOn] = useState(false);
+  const [message, setMessage] = useState("");
   const ready = apps.filter((a) => a.status === "ready").sort((a, b) => b.match.score - a.match.score);
   const approved = apps.filter((a) => a.status === "approved");
 
+  useEffect(() => {
+    void helperHealth().then((h) => setHelperOn(!!h));
+  }, []);
+
   const sendApproved = async () => {
     setSending(true);
-    for (const a of approved) await applyOne(a, { autoSubmit });
+    const online = !!(await helperHealth());
+    setHelperOn(online);
+    if (!online) {
+      // Opening many tabs at once gets blocked by browsers, so do them one by one instead
+      setMessage("The Local Helper isn't running, so applications can't be sent automatically. Start it (Help & Setup), or use “Open & copy letter” on each job below.");
+    } else {
+      for (const a of approved) await applyOne(a, { autoSubmit });
+      setMessage("");
+    }
     setSending(false);
   };
 
@@ -73,17 +103,25 @@ export default function ReviewPage() {
         </label>
       </div>
 
+      {message && <div className="banner warn" style={{ marginBottom: 14 }}>{message} <button className="btn sm ghost" onClick={() => setMessage("")}>×</button></div>}
+
       {approved.length > 0 && (
-        <div className="banner row between" style={{ marginBottom: 14 }}>
-          <span>✅ {approved.length} approved application(s) waiting to be sent.</span>
-          <button className="btn sm primary" disabled={sending} onClick={() => void sendApproved()}>{sending ? "Sending…" : "Send all approved"}</button>
+        <div style={{ marginBottom: 20 }}>
+          <div className="row between" style={{ marginBottom: 8 }}>
+            <h2 style={{ margin: 0 }}>✅ Approved ({approved.length})</h2>
+            <button className="btn sm primary" disabled={sending} onClick={() => void sendApproved()} title={helperOn ? "" : "Needs the Local Helper"}>
+              {sending ? "Sending…" : helperOn ? "🚀 Send all with Local Helper" : "Send all (needs Local Helper)"}
+            </button>
+          </div>
+          <div className="stack">{approved.map((a) => <ApprovedItem key={a.id} app={a} />)}</div>
         </div>
       )}
 
+      <h2>Waiting for review ({ready.length})</h2>
       {ready.length === 0 ? (
         <Empty icon="🎉" title="Queue is empty">Run the agents or click “Prepare application” on the Find Jobs page.</Empty>
       ) : (
-        ready.map((a) => <ReviewItem key={a.id} app={a} autoSubmit={autoSubmit} />)
+        ready.map((a) => <ReviewItem key={a.id} app={a} autoSubmit={autoSubmit} onMessage={setMessage} />)
       )}
     </>
   );

@@ -4,7 +4,8 @@
 import { betaTool } from "@anthropic-ai/sdk/helpers/beta/json-schema";
 import type { BetaMessageParam } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { client, fallbackParams, friendlyError, hasAi, model } from "./ai";
-import { deepMatch, matchAll, queueJob, runPipeline, scout } from "./agents";
+import { deepMatch, matchAll, queueJob, runPipeline, scout, searchQueries } from "./agents";
+import { normTitle } from "./matcher";
 import { addLog, appliedToday, getState, setState, updateApplication } from "./store";
 import type { AppStatus, ChatMessage, Job } from "./types";
 
@@ -19,6 +20,21 @@ function topMatches(minScore = 0, limit = 10, jobs?: Job[]) {
     .sort((a, b) => b.m.score - a.m.score)
     .slice(0, limit)
     .map(({ j, m }) => ({ job_id: j.id, title: j.title, company: j.company, location: j.location, remote: j.remote, score: m.score, source: j.source, url: j.url }));
+}
+
+/** Search results: jobs whose title matches the query come first, then by match score. */
+function rankForQuery(jobs: Job[], query: string, limit: number) {
+  const words = normTitle(query).split(" ").filter((w) => w.length > 1);
+  const s = getState();
+  return jobs
+    .map((j) => {
+      const t = normTitle(j.title);
+      const hits = words.filter((w) => t.includes(w)).length;
+      return { j, rel: words.length ? hits / words.length : 0, score: s.matches[j.id]?.score ?? 0 };
+    })
+    .sort((a, b) => b.rel - a.rel || b.score - a.score)
+    .slice(0, limit)
+    .map(({ j, score }) => ({ job_id: j.id, title: j.title, company: j.company, location: j.location, remote: j.remote, score, source: j.source, url: j.url }));
 }
 
 function stats() {
@@ -74,7 +90,7 @@ function buildTools(used: string[]) {
         const jobs = await scout([input.query]);
         matchAll(jobs);
         const filtered = input.remote_only ? jobs.filter((j) => j.remote) : jobs;
-        return { total_found: jobs.length, top: topMatches(0, input.limit ?? 10, filtered) };
+        return { total_found: jobs.length, top: rankForQuery(filtered, input.query, input.limit ?? 10) };
       })(),
     }),
     betaTool({
@@ -198,10 +214,15 @@ Rules:
 export async function askAssistant(history: ChatMessage[], userText: string): Promise<{ text: string; tools: string[] }> {
   if (!hasAi()) return offlineAssistant(userText);
   const used: string[] = [];
-  const messages: BetaMessageParam[] = [
-    ...history.slice(-16).map((m) => ({ role: m.role, content: m.text }) as BetaMessageParam),
-    { role: "user", content: userText },
-  ];
+  // The API needs the conversation to start with a user turn and alternate roles
+  const past = history.slice(-16).filter((m) => m.text.trim());
+  while (past.length && past[0].role !== "user") past.shift();
+  const messages: BetaMessageParam[] = [];
+  for (const m of [...past, { role: "user" as const, text: userText }]) {
+    const last = messages[messages.length - 1];
+    if (last && last.role === m.role) last.content = `${last.content as string}\n\n${m.text}`;
+    else messages.push({ role: m.role, content: m.text });
+  }
   try {
     const final = await client().beta.messages.toolRunner({
       model: model(),
@@ -225,20 +246,25 @@ export async function askAssistant(history: ChatMessage[], userText: string): Pr
 // ---------- offline mode (no API key) ----------
 
 async function offlineAssistant(text: string): Promise<{ text: string; tools: string[] }> {
-  const t = text.toLowerCase().trim();
-  const search = t.match(/(?:find|search|look for|khujo|khuje dao)\s+(?:me\s+)?(?:some\s+)?(.+?)\s*(?:jobs?|kaj|chakri)?$/);
+  let t = text.toLowerCase().trim();
+  // Bangla / Banglish: "চাকরি খুঁজে দাও", "react er chakri khujo" → search with the user's keywords
+  if (/খুঁজ|খোঁজ|khuj|khoj/.test(t) || (/চাকরি|chakri/.test(t) && !/stat|কত/.test(t))) {
+    const latin = t.replace(/[^a-z0-9+#. ]/g, " ").replace(/\b(amar|amake|jonno|er|chakri|kaj|khujo|khuje|dao|daw|khojo|ekta|kichu)\b/g, " ").trim();
+    t = "find " + (latin || searchQueries()[0] || "developer") + " jobs";
+  }
+  const search = t.match(/(?:find|search|look for)\s+(?:me\s+)?(?:some\s+)?(.+?)\s*(?:jobs?)?$/);
   if (search && search[1]) {
     const q = search[1].replace(/\b(remote|jobs?)\b/g, "").trim() || search[1];
     const jobs = await scout([q]);
     matchAll(jobs);
-    const top = topMatches(0, 6, t.includes("remote") ? jobs.filter((j) => j.remote) : jobs);
+    const top = rankForQuery(t.includes("remote") ? jobs.filter((j) => j.remote) : jobs, q, 6);
     if (!top.length) return { text: `I couldn't find jobs for “${q}”. Try a different keyword.`, tools: ["search_jobs"] };
     return {
       text: `Here are the best matches for “${q}”:\n\n${top.map((x, i) => `${i + 1}. **${x.title}** at ${x.company} (${x.location}) — ${x.score}% match`).join("\n")}\n\nOpen the **Jobs** page to prepare an application.`,
       tools: ["search_jobs"],
     };
   }
-  if (/stat|how many|progress|summary/.test(t)) {
+  if (/stat|how many|progress|summary|কত|অবস্থা/.test(t)) {
     const s = stats();
     const by = Object.entries(s.applications_by_status).map(([k, v]) => `${k}: ${v}`).join(", ") || "none yet";
     return { text: `📊 Jobs found: ${s.jobs_found}\nApplications: ${by}\nApplied today: ${s.applied_today}/${s.daily_limit}`, tools: ["get_stats"] };
@@ -255,7 +281,7 @@ async function offlineAssistant(text: string): Promise<{ text: string; tools: st
     return { text: r ? `✅ Agents finished: ${r.found} jobs scanned, ${r.prepared} applications prepared for your review, ${r.applied} sent.` : "The agents are already running, or your profile is empty.", tools: ["run_agents"] };
   }
   return {
-    text: `I'm running in **basic mode** (no Claude API key). I understand commands like:\n\n• “find react developer jobs”\n• “show my best matches”\n• “stats”\n• “run agents”\n\nAdd a Claude API key in **Settings** and I can hold a real conversation, give career advice, write cover letters and do multi-step tasks for you.`,
+    text: `I'm running in **basic mode** (no Claude API key). I understand commands like:\n\n• “find react developer jobs” (or “চাকরি খুঁজে দাও”)\n• “show my best matches”\n• “stats”\n• “run agents”\n\nAdd a Claude API key in **Settings** and I can hold a real conversation, give career advice, write cover letters and do multi-step tasks for you.`,
     tools: [],
   };
 }

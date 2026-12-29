@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import type { AgentLog, AgentName, AppState, Application, AppStatus, Job, MatchResult } from "./types";
-import { decryptJson, encryptJson, type Vault } from "./crypto";
+import { clearKeyCache, decryptJson, encryptJson, type Vault } from "./crypto";
+import { idbDel, idbGet, idbSet } from "./idb";
 
 const PLAIN_KEY = "aja:state";
 const VAULT_KEY = "aja:vault";
@@ -65,48 +66,69 @@ function merge(saved: Partial<AppState>): AppState {
 }
 
 // ---------- state container ----------
+// Data lives in IndexedDB (plain JSON, or an encrypted "vault" when a passphrase is set).
+// Older versions used localStorage; that data is moved over on first load.
 
 let state: AppState = emptyState();
 let passphrase: string | null = null;
 let locked = false;
+let hasVault = false;
+let saveErrorShown = false;
 const listeners = new Set<() => void>();
 
-function loadInitial() {
-  const vault = localStorage.getItem(VAULT_KEY);
-  if (vault) {
-    locked = true;
-    return;
-  }
-  const raw = localStorage.getItem(PLAIN_KEY);
-  if (raw) {
-    try {
-      state = merge(JSON.parse(raw));
-    } catch {
-      state = emptyState();
+export async function initStore(): Promise<void> {
+  try {
+    // one-time migration from localStorage
+    const lsVault = localStorage.getItem(VAULT_KEY);
+    const lsPlain = localStorage.getItem(PLAIN_KEY);
+    if (lsVault) await idbSet(VAULT_KEY, JSON.parse(lsVault));
+    else if (lsPlain) await idbSet(PLAIN_KEY, JSON.parse(lsPlain));
+    localStorage.removeItem(VAULT_KEY);
+    localStorage.removeItem(PLAIN_KEY);
+
+    if (await idbGet<Vault>(VAULT_KEY)) {
+      hasVault = true;
+      locked = true;
+      return;
     }
+    const saved = await idbGet<Partial<AppState>>(PLAIN_KEY);
+    if (saved) state = merge(saved);
+  } catch (e) {
+    console.error("Could not load saved data", e);
   }
 }
-loadInitial();
 
 let saveTimer: number | undefined;
 function scheduleSave() {
   window.clearTimeout(saveTimer);
-  saveTimer = window.setTimeout(persist, 300);
+  saveTimer = window.setTimeout(() => void persist(), 300);
+}
+
+/** Wait until pending changes are written (used before lock/reload-sensitive actions). */
+export async function flush() {
+  window.clearTimeout(saveTimer);
+  await persist();
 }
 
 async function persist() {
   if (locked) return;
   try {
     if (passphrase) {
-      const vault = await encryptJson(state, passphrase);
-      localStorage.setItem(VAULT_KEY, JSON.stringify(vault));
-      localStorage.removeItem(PLAIN_KEY);
+      await idbSet(VAULT_KEY, await encryptJson(state, passphrase));
+      await idbDel(PLAIN_KEY);
+      hasVault = true;
     } else {
-      localStorage.setItem(PLAIN_KEY, JSON.stringify(state));
+      await idbSet(PLAIN_KEY, state);
     }
+    saveErrorShown = false;
   } catch (e) {
     console.error("Could not save state", e);
-    addLog("System", "error", "Could not save data in this browser (storage may be full). Try removing the stored resume file or old jobs.");
+    if (!saveErrorShown) {
+      // Only once, otherwise this log entry would itself trigger another failing save
+      saveErrorShown = true;
+      state = { ...state, logs: [{ id: uid(), at: nowIso(), agent: "System" as const, level: "error" as const, message: "Could not save your data in this browser (storage full or blocked, e.g. private mode). Download a backup in Settings." }, ...state.logs] };
+      emit();
+    }
   }
 }
 
@@ -140,14 +162,14 @@ export function isLocked() {
   return locked;
 }
 export function isEncrypted() {
-  return passphrase !== null || localStorage.getItem(VAULT_KEY) !== null;
+  return passphrase !== null || hasVault;
 }
 
 export async function unlock(pass: string): Promise<boolean> {
-  const raw = localStorage.getItem(VAULT_KEY);
-  if (!raw) return true;
+  const vault = await idbGet<Vault>(VAULT_KEY);
+  if (!vault) return true;
   try {
-    const data = await decryptJson<AppState>(JSON.parse(raw) as Vault, pass);
+    const data = await decryptJson<AppState>(vault, pass);
     state = merge(data);
     passphrase = pass;
     locked = false;
@@ -160,32 +182,37 @@ export async function unlock(pass: string): Promise<boolean> {
 
 export async function enableEncryption(pass: string) {
   passphrase = pass;
-  await persist();
+  await flush();
   emit();
 }
 
 export async function disableEncryption() {
   passphrase = null;
-  localStorage.removeItem(VAULT_KEY);
-  await persist();
+  hasVault = false;
+  await idbDel(VAULT_KEY);
+  await flush();
   emit();
 }
 
-export function lockNow() {
+export async function lockNow() {
   if (!passphrase) return;
-  void persist().then(() => {
-    passphrase = null;
-    locked = true;
-    state = emptyState();
-    emit();
-  });
+  await flush();
+  passphrase = null;
+  clearKeyCache();
+  locked = true;
+  state = emptyState();
+  emit();
 }
 
-export function wipeAll() {
+export async function wipeAll() {
+  window.clearTimeout(saveTimer);
+  await idbDel(PLAIN_KEY);
+  await idbDel(VAULT_KEY);
   localStorage.removeItem(PLAIN_KEY);
   localStorage.removeItem(VAULT_KEY);
   passphrase = null;
   locked = false;
+  hasVault = false;
   state = emptyState();
   emit();
 }
@@ -208,7 +235,7 @@ export function upsertJobs(jobs: Job[]): number {
     const next = { ...s.jobs };
     for (const j of jobs) {
       if (!next[j.id]) added++;
-      next[j.id] = { ...j, foundAt: next[j.id]?.foundAt ?? j.foundAt };
+      next[j.id] = { ...j, description: j.description.slice(0, 4000), foundAt: next[j.id]?.foundAt ?? j.foundAt };
     }
     // keep the newest 600 jobs to stay within browser storage
     const ids = Object.keys(next);
@@ -217,7 +244,9 @@ export function upsertJobs(jobs: Job[]): number {
       const keep = new Set(sorted.slice(0, 600));
       for (const id of ids) if (!keep.has(id) && !s.applications[appIdFor(id)]) delete next[id];
     }
-    return { ...s, jobs: next };
+    const matches = { ...s.matches };
+    for (const id of Object.keys(matches)) if (!next[id]) delete matches[id];
+    return { ...s, jobs: next, matches };
   });
   return added;
 }

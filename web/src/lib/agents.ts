@@ -39,9 +39,10 @@ export async function scout(queries = searchQueries()): Promise<Job[]> {
     found.push(...res.jobs);
     for (const e of res.errors) addLog("Scout", "warn", e);
   }
-  const added = upsertJobs(found);
-  addLog("Scout", "success", `Found ${found.length} jobs (${added} new).`);
-  return found;
+  const unique = Array.from(new Map(found.map((j) => [j.id, j])).values());
+  const added = upsertJobs(unique);
+  addLog("Scout", "success", `Found ${unique.length} jobs (${added} new).`);
+  return unique;
 }
 
 // ---------- Matcher ----------
@@ -81,7 +82,7 @@ export async function writeLetter(job: Job, match: MatchResult): Promise<{ text:
 
 export async function queueJob(job: Job, match?: MatchResult): Promise<Application> {
   const s = getState();
-  const existing = s.applications[appIdFor(job.id)];
+  const existing = s.applications[appIdFor(job.id)] ?? Object.values(s.applications).find((a) => dupKey(a.job) === dupKey(job));
   if (existing) return existing;
   const m = match ?? s.matches[job.id] ?? scoreJob(job, s.profile, s.preferences);
   const letter = await writeLetter(job, m);
@@ -116,6 +117,13 @@ export function dupKey(j: Job): string {
 }
 
 // ---------- Applier ----------
+export function openForManualApply(app: Application) {
+  window.open(app.job.url, "_blank", "noopener");
+  void navigator.clipboard?.writeText(app.coverLetter).catch(() => {});
+  updateApplication(app.id, { applyMethod: "manual", notes: app.notes || `Opened for manual apply on ${new Date().toLocaleDateString()}` });
+  addLog("Applier", "info", `Opened “${app.job.title}” for you to apply manually (cover letter copied).`);
+}
+
 export async function applyOne(app: Application, opts: { autoSubmit: boolean }): Promise<string> {
   const s = getState();
   if (appliedToday(s) >= s.preferences.dailyApplyLimit) {
@@ -125,11 +133,10 @@ export async function applyOne(app: Application, opts: { autoSubmit: boolean }):
   }
   const helper = await helperHealth();
   if (!helper) {
-    window.open(app.job.url, "_blank", "noopener");
-    updateApplication(app.id, { status: "applied", applyMethod: "manual" });
-    addLog("Applier", "info", `Opened the apply page for “${app.job.title}”. Local Helper is offline, so finish it in the new tab (your cover letter is copied).`);
-    void navigator.clipboard?.writeText(app.coverLetter).catch(() => {});
-    return "Opened in a new tab";
+    // No helper: open the posting so the user can apply themselves. It stays "approved"
+    // until they confirm with "Mark as applied", so we never claim an application we didn't send.
+    openForManualApply(app);
+    return "Opened the job page in a new tab. Your cover letter is copied: paste it there, then click “Mark as applied”.";
   }
   addLog("Applier", "info", `Local Helper is applying to “${app.job.title}” at ${app.job.company}…`);
   try {
@@ -230,6 +237,10 @@ export function startAutopilot() {
     const last = s.settings.lastAutopilotRun ? new Date(s.settings.lastAutopilotRun).getTime() : 0;
     if (Date.now() - last > 23 * 3600e3) void runPipeline("daily autopilot");
   };
-  setTimeout(tick, 5000);
-  return window.setInterval(tick, 10 * 60e3);
+  const first = window.setTimeout(tick, 5000);
+  const every = window.setInterval(tick, 10 * 60e3);
+  return () => {
+    clearTimeout(first);
+    clearInterval(every);
+  };
 }

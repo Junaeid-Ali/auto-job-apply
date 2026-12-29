@@ -73,8 +73,7 @@ export default function App() {
   const queueCount = useStore((s) => Object.values(s.applications).filter((a) => a.status === "ready").length);
 
   useEffect(() => {
-    const id = startAutopilot();
-    return () => clearInterval(id);
+    return startAutopilot();
   }, []);
 
   useEffect(() => setMenuOpen(false), [route]);
