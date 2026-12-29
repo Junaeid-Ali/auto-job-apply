@@ -2,7 +2,7 @@
 //   Scout   → finds new jobs from every selected source
 //   Matcher → scores each job against the profile (rules, optionally refined by Claude)
 //   Writer  → drafts a tailored cover letter for each good match and puts it in the review queue
-//   Applier → sends approved applications to the Local Helper (or opens the apply page)
+//   Applier → sends approved applications to the Desktop Helper (or opens the apply page)
 //   Tracker → flags applications that need a follow-up
 import { addLog, appIdFor, appliedToday, createApplication, getState, setMatches, updateApplication, upsertJobs, nowIso, setState } from "./store";
 import { searchAll } from "./jobSources";
@@ -28,11 +28,11 @@ export function searchQueries(): string[] {
 export async function scout(queries = searchQueries()): Promise<Job[]> {
   const s = getState();
   if (!queries.length) {
-    addLog("Scout", "warn", "No keywords yet. Add job keywords in Preferences or upload a resume.");
+    addLog("Scout", "warn", "No keywords yet. Upload your CV or add the job you want on your Profile.");
     return [];
   }
   const helperOnline = !!(await helperHealth());
-  addLog("Scout", "info", `Searching ${s.preferences.sources.length} sources for: ${queries.join(", ")}${helperOnline ? "" : " (Local Helper offline: BD Jobs/LinkedIn skipped)"}`);
+  addLog("Scout", "info", `Searching ${s.preferences.sources.length} sources for: ${queries.join(", ")}${helperOnline ? "" : " (Desktop Helper offline: BD Jobs/LinkedIn skipped)"}`);
   const found: Job[] = [];
   for (const q of queries) {
     const res = await searchAll(q, s.preferences, helperOnline);
@@ -88,7 +88,7 @@ export async function queueJob(job: Job, match?: MatchResult): Promise<Applicati
   const letter = await writeLetter(job, m);
   const auto = s.preferences.autoApproveAbove > 0 && m.score >= s.preferences.autoApproveAbove;
   const app = createApplication(job, m, letter.text, letter.ai, auto ? "approved" : "ready");
-  addLog("Writer", "success", `${letter.ai ? "AI" : "Template"} cover letter for “${job.title}” at ${job.company} → ${auto ? "auto-approved" : "review queue"}.`);
+  addLog("Writer", "success", `${letter.ai ? "AI" : "Template"} cover letter for “${job.title}” at ${job.company} → ${auto ? "auto-approved" : "ready for your review"}.`);
   return app;
 }
 
@@ -138,7 +138,7 @@ export async function applyOne(app: Application, opts: { autoSubmit: boolean }):
     openForManualApply(app);
     return "Opened the job page in a new tab. Your cover letter is copied: paste it there, then click “Mark as applied”.";
   }
-  addLog("Applier", "info", `Local Helper is applying to “${app.job.title}” at ${app.job.company}…`);
+  addLog("Applier", "info", `Desktop Helper is applying to “${app.job.title}” at ${app.job.company}…`);
   try {
     const r = await helperApply(app.job, s.profile, app.coverLetter, opts.autoSubmit);
     for (const step of r.steps) addLog("Applier", "info", "· " + step);
@@ -164,7 +164,7 @@ async function applier(): Promise<number> {
   if (!approved.length) return 0;
   const helper = await helperHealth();
   if (!helper) {
-    addLog("Applier", "info", `${approved.length} approved application(s) are waiting. Start the Local Helper to send them automatically, or click "Apply" on each one.`);
+    addLog("Applier", "info", `${approved.length} approved application(s) are waiting. Start the Desktop Helper to send them automatically, or open each one from Applications → To send.`);
     return 0;
   }
   let n = 0;
@@ -173,7 +173,7 @@ async function applier(): Promise<number> {
       addLog("Applier", "warn", "Daily application limit reached.");
       break;
     }
-    await applyOne(a, { autoSubmit: true });
+    await applyOne(a, { autoSubmit: getState().settings.helperAutoSubmit !== false });
     n++;
   }
   return n;

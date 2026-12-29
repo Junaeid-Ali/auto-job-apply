@@ -1,4 +1,4 @@
-// Client for the optional Local Helper (helper/ folder) that runs on the user's own
+// Client for the optional Desktop Helper (helper/ folder) that runs on the user's own
 // computer at http://localhost:4317. It searches BD Jobs / LinkedIn public listings and
 // drives a real browser to fill in and submit applications. Passwords never touch this site.
 import { getState } from "./store";

@@ -75,7 +75,7 @@ function buildTools(used: string[]) {
     }),
     betaTool({
       name: "search_jobs",
-      description: "Search all enabled job sources (Remotive, Arbeitnow, Jobicy, and BD Jobs/LinkedIn if the Local Helper runs) for a query, score the results against the profile and return the best matches.",
+      description: "Search all enabled job sources (Remotive, Arbeitnow, Jobicy, and BD Jobs/LinkedIn if the Desktop Helper runs) for a query, score the results against the profile and return the best matches.",
       inputSchema: {
         type: "object",
         properties: {

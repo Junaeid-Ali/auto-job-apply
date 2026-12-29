@@ -118,6 +118,8 @@ export interface Settings {
   notifications: boolean;
   lastAutopilotRun?: string;
   onboarded: boolean;
+  /** Desktop Helper presses the final Submit button (default on). */
+  helperAutoSubmit?: boolean;
 }
 
 export interface ChatMessage {

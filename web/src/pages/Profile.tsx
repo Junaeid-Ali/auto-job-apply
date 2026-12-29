@@ -1,220 +1,195 @@
-import { useRef, useState, type DragEvent } from "react";
-import { addLog, emptyState, setState, useStore } from "../lib/store";
-import { extractText, mergeProfile, parseResumeText, readAsDataUrl } from "../lib/resumeParser";
-import { aiParseProfile, friendlyError, hasAi } from "../lib/ai";
+import { emptyState, setState, useStore } from "../lib/store";
 import { matchAll } from "../lib/agents";
-import { ChipInput } from "../components/ui";
-import type { Profile, ProfileSource } from "../lib/types";
+import { hasAi } from "../lib/ai";
+import { CvUpload } from "../components/CvUpload";
+import { ChipInput, Seg } from "../components/ui";
+import { Icon } from "../components/icons";
+import { toast } from "../components/Toast";
+import type { Preferences, Profile } from "../lib/types";
 
-const MAX_ATTACH = 2.5 * 1024 * 1024;
-
-function Dropzone({ onFile, label, accept }: { onFile: (f: File) => void; label: string; accept: string }) {
-  const ref = useRef<HTMLInputElement>(null);
-  const [over, setOver] = useState(false);
-  const drop = (e: DragEvent) => {
-    e.preventDefault();
-    setOver(false);
-    const f = e.dataTransfer.files[0];
-    if (f) onFile(f);
-  };
-  return (
-    <div
-      className={`dropzone ${over ? "over" : ""}`}
-      onClick={() => ref.current?.click()}
-      onDragOver={(e) => { e.preventDefault(); setOver(true); }}
-      onDragLeave={() => setOver(false)}
-      onDrop={drop}
-    >
-      <div style={{ fontSize: 30 }}>📄</div>
-      <strong>{label}</strong>
-      <div className="small muted">Drag & drop or click to choose ({accept})</div>
-      <input ref={ref} type="file" hidden accept={accept} onChange={(e) => { const f = e.target.files?.[0]; if (f) onFile(f); e.target.value = ""; }} />
-    </div>
-  );
+/** Re-score jobs shortly after the user stops typing (not on every key press). */
+let rescoreTimer = 0;
+function rescoreSoon() {
+  clearTimeout(rescoreTimer);
+  rescoreTimer = window.setTimeout(() => matchAll(), 700);
 }
+
+const SOURCE_NAMES: Record<string, string> = { resume: "CV", linkedin: "LinkedIn", bdjobs: "BD Jobs", manual: "Typed in" };
 
 export default function ProfilePage() {
   const profile = useStore((s) => s.profile);
-  const [tab, setTab] = useState<ProfileSource>("resume");
-  const [busy, setBusy] = useState("");
-  const [msg, setMsg] = useState<{ kind: "good" | "bad"; text: string } | null>(null);
+  const p = useStore((s) => s.preferences);
 
   const update = (patch: Partial<Profile>) => setState((s) => ({ ...s, profile: { ...s.profile, ...patch, updatedAt: new Date().toISOString() } }));
-
-  const importFile = async (file: File, source: ProfileSource, attach: boolean) => {
-    setMsg(null);
-    setBusy("Reading your file…");
-    try {
-      const text = await extractText(file);
-      if (text.trim().length < 40) throw new Error("Could not read text from this file. If it is a scanned image, export it as a text PDF or DOCX.");
-      let parsed: Partial<Profile>;
-      let usedAi = false;
-      if (hasAi()) {
-        setBusy("AI is reading your profile…");
-        try {
-          // AI reads the content; the built-in parser still picks up profile links
-          parsed = { ...(await aiParseProfile(text)), links: parseResumeText(text, source).links, sources: [source] };
-          usedAi = true;
-        } catch (e) {
-          addLog("System", "warn", `AI parsing failed (${friendlyError(e)}); used the built-in parser.`);
-          parsed = parseResumeText(text, source);
-        }
-      } else {
-        parsed = parseResumeText(text, source);
-      }
-      const patch: Partial<Profile> = {};
-      if (attach) {
-        if (file.size <= MAX_ATTACH) {
-          patch.resumeDataUrl = await readAsDataUrl(file);
-          patch.resumeFileName = file.name;
-        } else {
-          setMsg({ kind: "bad", text: "The file is larger than 2.5 MB, so it was read but not saved for attaching. Upload a smaller PDF to attach it to applications." });
-        }
-      }
-      setState((s) => ({ ...s, profile: { ...mergeProfile(s.profile, parsed), ...patch } }));
-      // Use the headline as a default search keyword
-      setState((s) => (s.preferences.keywords.length || !s.profile.headline ? s : { ...s, preferences: { ...s.preferences, keywords: [s.profile.headline.split(/[|,–-]/)[0].trim()].filter(Boolean) } }));
-      matchAll();
-      addLog("System", "success", `Imported profile from ${file.name} (${usedAi ? "AI" : "built-in"} parser): ${parsed.skills?.length ?? 0} skills found.`);
-      setMsg((m) => m ?? { kind: "good", text: `Imported ${parsed.skills?.length ?? 0} skills${usedAi ? " with AI" : ""}. Check the details below and fix anything that's wrong.` });
-    } catch (e) {
-      setMsg({ kind: "bad", text: friendlyError(e) });
-    } finally {
-      setBusy("");
-    }
+  const updatePrefs = (patch: Partial<Preferences>) => {
+    setState((s) => ({ ...s, preferences: { ...s.preferences, ...patch } }));
+    rescoreSoon();
   };
+  const setExp = (i: number, patch: Partial<Profile["experience"][number]>) => update({ experience: profile.experience.map((y, j) => (j === i ? { ...y, ...patch } : y)) });
+  const setEdu = (i: number, patch: Partial<Profile["education"][number]>) => update({ education: profile.education.map((y, j) => (j === i ? { ...y, ...patch } : y)) });
+
+  const hasProfile = !!(profile.name || profile.skills.length || profile.resumeFileName);
 
   return (
     <>
       <div className="page-head">
         <div>
-          <h1>My Profile</h1>
-          <p className="muted">Import your details once. The agents use them to match jobs and fill in applications.</p>
-        </div>
-        <div className="row">
-          <div className="chips">
-            {profile.sources.map((s) => <span key={s} className="badge good">✓ {s === "bdjobs" ? "BD Jobs" : s === "linkedin" ? "LinkedIn" : s}</span>)}
-          </div>
-          {(profile.name || profile.skills.length > 0) && (
-            <button
-              className="btn sm danger"
-              onClick={() => {
-                if (!confirm("Clear your profile (name, skills, experience, education and the stored resume file)? Jobs and applications are kept.")) return;
-                setState((s) => ({ ...s, profile: emptyState().profile }));
-                setMsg(null);
-              }}
-            >
-              Clear profile
-            </button>
-          )}
+          <h1>Profile</h1>
+          <p className="muted">Used to find matching jobs and fill in applications. Saved only in this browser.</p>
         </div>
       </div>
 
+      {/* 1. CV */}
       <div className="card">
-        <div className="tabs">
-          <button className={`tab ${tab === "resume" ? "active" : ""}`} onClick={() => setTab("resume")}>📄 Resume / CV</button>
-          <button className={`tab ${tab === "linkedin" ? "active" : ""}`} onClick={() => setTab("linkedin")}>💼 LinkedIn</button>
-          <button className={`tab ${tab === "bdjobs" ? "active" : ""}`} onClick={() => setTab("bdjobs")}>🇧🇩 BD Jobs</button>
-        </div>
-
-        {tab === "resume" && (
-          <div className="stack">
-            <Dropzone label="Upload your resume" accept=".pdf,.docx,.txt" onFile={(f) => void importFile(f, "resume", true)} />
-            <p className="small muted">This file is also attached when the Local Helper applies for you. {profile.resumeFileName && <>Current: <strong>{profile.resumeFileName}</strong></>}</p>
+        <h2>Your CV</h2>
+        {profile.resumeFileName ? (
+          <div className="row" style={{ marginTop: 8 }}>
+            <div className="big-action" style={{ flex: 1, minWidth: 220 }}>
+              <div className="ico"><Icon name="file" size={22} /></div>
+              <div style={{ minWidth: 0 }}>
+                <strong style={{ wordBreak: "break-all" }}>{profile.resumeFileName}</strong>
+                <div className="small muted">Attached when applications are sent · {profile.skills.length} skills found</div>
+              </div>
+            </div>
+            <div style={{ minWidth: 240 }}><CvUpload compact label="Upload a new CV" hint="Replaces the details below" /></div>
+          </div>
+        ) : (
+          <div style={{ marginTop: 8 }}>
+            <CvUpload />
+            {!hasAi() && <p className="tiny muted" style={{ marginTop: 8 }}>Tip: with a <a href="#/settings?tab=ai">Claude AI key</a> your CV is read more accurately.</p>}
           </div>
         )}
 
-        {tab === "linkedin" && (
-          <div className="grid cols-2">
-            <div>
-              <h3>Import from LinkedIn</h3>
-              <ol className="small">
-                <li>Open your profile on <a href="https://www.linkedin.com/in/me/" target="_blank" rel="noopener noreferrer">linkedin.com</a></li>
-                <li>Click <strong>More</strong> (or <strong>Resources</strong>) → <strong>Save to PDF</strong></li>
-                <li>Upload that PDF here</li>
+        <details className="more" style={{ marginTop: 14 }}>
+          <summary>Import from LinkedIn or BD Jobs <Icon name="chevronDown" size={16} /></summary>
+          <div className="grid cols-2" style={{ marginTop: 12 }}>
+            <div className="card stack" style={{ background: "var(--panel-2)", border: 0 }}>
+              <h3>LinkedIn</h3>
+              <ol className="steps-list small">
+                <li>Open <a href="https://www.linkedin.com/in/me/" target="_blank" rel="noopener noreferrer">your LinkedIn profile</a></li>
+                <li>Click <strong>More</strong> → <strong>Save to PDF</strong></li>
+                <li>Upload the PDF here</li>
               </ol>
-              <p className="small muted">LinkedIn doesn't let outside websites read your full profile, so the PDF export is the safe, official way.</p>
-              <label className="field">LinkedIn profile URL
+              <CvUpload source="linkedin" compact label="Upload LinkedIn PDF" hint="PDF" />
+              <label className="field">Profile link <span className="hint">optional</span>
                 <input value={profile.links.linkedin ?? ""} placeholder="https://www.linkedin.com/in/your-name" onChange={(e) => update({ links: { ...profile.links, linkedin: e.target.value } })} />
               </label>
             </div>
-            <Dropzone label="Upload LinkedIn profile PDF" accept=".pdf" onFile={(f) => void importFile(f, "linkedin", !profile.resumeDataUrl)} />
-          </div>
-        )}
-
-        {tab === "bdjobs" && (
-          <div className="grid cols-2">
-            <div>
-              <h3>Import from BD Jobs</h3>
-              <ol className="small">
-                <li>Sign in at <a href="https://mybdjobs.bdjobs.com/" target="_blank" rel="noopener noreferrer">My Bdjobs</a></li>
-                <li>Open <strong>View Resume</strong> → <strong>Download / Print</strong> → save as PDF</li>
-                <li>Upload that PDF here</li>
+            <div className="card stack" style={{ background: "var(--panel-2)", border: 0 }}>
+              <h3>BD Jobs</h3>
+              <ol className="steps-list small">
+                <li>Sign in to <a href="https://mybdjobs.bdjobs.com/" target="_blank" rel="noopener noreferrer">My Bdjobs</a></li>
+                <li>Open <strong>View Resume</strong> → <strong>Download</strong> (save as PDF)</li>
+                <li>Upload the PDF here</li>
               </ol>
-              <p className="small muted">To apply on BD Jobs automatically, start the Local Helper and sign in to BD Jobs once in its browser window. Your password is never given to this website.</p>
-              <label className="field">BD Jobs profile / resume link (optional)
+              <CvUpload source="bdjobs" compact label="Upload BD Jobs CV" hint="PDF or Word" />
+              <label className="field">Profile link <span className="hint">optional</span>
                 <input value={profile.links.bdjobs ?? ""} placeholder="https://mybdjobs.bdjobs.com/..." onChange={(e) => update({ links: { ...profile.links, bdjobs: e.target.value } })} />
               </label>
             </div>
-            <Dropzone label="Upload BD Jobs CV (PDF)" accept=".pdf,.docx" onFile={(f) => void importFile(f, "bdjobs", !profile.resumeDataUrl)} />
           </div>
-        )}
-
-        {busy && <div className="banner" style={{ marginTop: 12 }}>⏳ {busy}</div>}
-        {msg && <div className={`banner ${msg.kind === "bad" ? "bad" : ""}`} style={{ marginTop: 12 }}>{msg.kind === "good" ? "✅ " : "⚠️ "}{msg.text}</div>}
-        {!hasAi() && <p className="small muted" style={{ marginTop: 10 }}>Tip: add a Claude API key in Settings for much more accurate profile reading.</p>}
+          <p className="tiny muted" style={{ marginTop: 10 }}>LinkedIn and BD Jobs don't let other websites read your profile directly, so the PDF is the safe, official way.</p>
+        </details>
       </div>
 
-      <div className="card">
-        <h2>Details</h2>
-        <div className="grid cols-3" style={{ marginTop: 10 }}>
-          <label className="field">Full name<input value={profile.name} onChange={(e) => update({ name: e.target.value })} /></label>
-          <label className="field">Email<input type="email" value={profile.email} onChange={(e) => update({ email: e.target.value })} /></label>
-          <label className="field">Phone<input value={profile.phone} onChange={(e) => update({ phone: e.target.value })} /></label>
-          <label className="field">Location<input value={profile.location} placeholder="Dhaka, Bangladesh" onChange={(e) => update({ location: e.target.value })} /></label>
-          <label className="field">Headline<input value={profile.headline} placeholder="Frontend Developer" onChange={(e) => update({ headline: e.target.value })} /></label>
-          <label className="field">Years of experience<input type="number" min={0} max={50} value={profile.yearsExperience} onChange={(e) => update({ yearsExperience: Number(e.target.value) || 0 })} /></label>
-        </div>
-        <label className="field" style={{ marginTop: 12 }}>Summary<textarea value={profile.summary} onChange={(e) => update({ summary: e.target.value })} /></label>
-        <label className="field" style={{ marginTop: 12 }}>Skills <span className="hint">These drive job matching. Press Enter after each one.</span>
-          <ChipInput value={profile.skills} onChange={(skills) => { update({ skills }); matchAll(); }} placeholder="Add a skill, e.g. React" />
+      {/* 2. What job */}
+      <div className="card section stack">
+        <h2>What job are you looking for?</h2>
+        <label className="field">Job titles <span className="hint">We search for each one. Press Enter after each.</span>
+          <ChipInput value={p.keywords} onChange={(keywords) => updatePrefs({ keywords })} placeholder="e.g. Accountant, React developer" />
         </label>
-        <div className="grid cols-3" style={{ marginTop: 12 }}>
-          <label className="field">Portfolio / website<input value={profile.links.portfolio ?? ""} onChange={(e) => update({ links: { ...profile.links, portfolio: e.target.value } })} /></label>
-          <label className="field">GitHub<input value={profile.links.github ?? ""} onChange={(e) => update({ links: { ...profile.links, github: e.target.value } })} /></label>
+        <label className="field">Where? <span className="hint">Cities or “Remote”. Leave empty for anywhere.</span>
+          <ChipInput value={p.locations} onChange={(locations) => updatePrefs({ locations })} placeholder="e.g. Dhaka" />
+        </label>
+        <div className="grid cols-2">
+          <div className="field">Work style
+            <Seg value={p.workMode} onChange={(workMode) => updatePrefs({ workMode })} options={[{ value: "any", label: "Any" }, { value: "remote", label: "Remote" }, { value: "onsite", label: "In office" }, { value: "hybrid", label: "Hybrid" }]} />
+          </div>
+          <label className="field">Job type
+            <select value={p.jobType} onChange={(e) => updatePrefs({ jobType: e.target.value as Preferences["jobType"] })}>
+              <option value="any">Any</option><option value="full-time">Full-time</option><option value="part-time">Part-time</option><option value="contract">Contract</option><option value="internship">Internship</option>
+            </select>
+          </label>
         </div>
+        <label className="field" style={{ maxWidth: 320 }}>Lowest monthly salary you'd accept <span className="hint">In Taka (BDT). Optional.</span>
+          <input type="number" min={0} inputMode="numeric" value={p.minSalary || ""} placeholder="No minimum" onChange={(e) => updatePrefs({ minSalary: Number(e.target.value) || 0 })} />
+        </label>
+        <p className="tiny muted" style={{ margin: 0 }}>More options (match score, daily limit, job sites, autopilot) are in <a href="#/settings?tab=automation">Settings → Automation</a>.</p>
       </div>
 
-      <div className="grid cols-2">
-        <div className="card">
-          <div className="row between"><h2>Experience</h2><button className="btn sm" onClick={() => update({ experience: [...profile.experience, { title: "", company: "", period: "", summary: "" }] })}>+ Add</button></div>
-          {profile.experience.length === 0 && <p className="muted small">No experience added yet.</p>}
-          {profile.experience.map((x, i) => (
-            <div key={i} className="stack" style={{ borderTop: i ? "1px solid var(--border)" : 0, paddingTop: i ? 10 : 0, marginTop: 10 }}>
-              <div className="row">
-                <input style={{ flex: 1 }} placeholder="Job title" value={x.title} onChange={(e) => update({ experience: profile.experience.map((y, j) => (j === i ? { ...y, title: e.target.value } : y)) })} />
-                <input style={{ flex: 1 }} placeholder="Company" value={x.company} onChange={(e) => update({ experience: profile.experience.map((y, j) => (j === i ? { ...y, company: e.target.value } : y)) })} />
-              </div>
-              <div className="row">
-                <input style={{ flex: 1 }} placeholder="Period, e.g. Jan 2022 - Present" value={x.period} onChange={(e) => update({ experience: profile.experience.map((y, j) => (j === i ? { ...y, period: e.target.value } : y)) })} />
-                <button className="btn sm danger" onClick={() => update({ experience: profile.experience.filter((_, j) => j !== i) })}>Remove</button>
-              </div>
-            </div>
-          ))}
+      {/* 3. Details */}
+      <div className="card section">
+        <div className="row between">
+          <h2>Your details</h2>
+          <div className="chips">
+            {profile.sources.map((s) => <span key={s} className="pill good"><Icon name="check" size={12} />{SOURCE_NAMES[s] ?? s}</span>)}
+          </div>
         </div>
-        <div className="card">
-          <div className="row between"><h2>Education</h2><button className="btn sm" onClick={() => update({ education: [...profile.education, { degree: "", institution: "", year: "" }] })}>+ Add</button></div>
-          {profile.education.length === 0 && <p className="muted small">No education added yet.</p>}
-          {profile.education.map((x, i) => (
-            <div key={i} className="row" style={{ marginTop: 10 }}>
-              <input style={{ flex: 2 }} placeholder="Degree" value={x.degree} onChange={(e) => update({ education: profile.education.map((y, j) => (j === i ? { ...y, degree: e.target.value } : y)) })} />
-              <input style={{ flex: 2 }} placeholder="Institution" value={x.institution} onChange={(e) => update({ education: profile.education.map((y, j) => (j === i ? { ...y, institution: e.target.value } : y)) })} />
-              <input style={{ flex: 1 }} placeholder="Year" value={x.year} onChange={(e) => update({ education: profile.education.map((y, j) => (j === i ? { ...y, year: e.target.value } : y)) })} />
-              <button className="btn sm danger" onClick={() => update({ education: profile.education.filter((_, j) => j !== i) })}>×</button>
-            </div>
-          ))}
+        <p className="small muted">Read from your CV. Fix anything that's wrong; it's used to fill in application forms.</p>
+        <div className="grid cols-3" style={{ marginTop: 10 }}>
+          <label className="field">Full name<input value={profile.name} autoComplete="name" onChange={(e) => update({ name: e.target.value })} /></label>
+          <label className="field">Email<input type="email" value={profile.email} autoComplete="email" onChange={(e) => update({ email: e.target.value })} /></label>
+          <label className="field">Phone<input value={profile.phone} autoComplete="tel" onChange={(e) => update({ phone: e.target.value })} /></label>
+          <label className="field">City<input value={profile.location} placeholder="Dhaka, Bangladesh" onChange={(e) => update({ location: e.target.value })} /></label>
+          <label className="field">Current job title<input value={profile.headline} placeholder="e.g. Accountant" onChange={(e) => update({ headline: e.target.value })} /></label>
+          <label className="field">Years of experience<input type="number" min={0} max={50} value={profile.yearsExperience} onChange={(e) => { update({ yearsExperience: Number(e.target.value) || 0 }); rescoreSoon(); }} /></label>
         </div>
+        <label className="field" style={{ marginTop: 14 }}>Skills <span className="hint">The most important part for matching. Press Enter after each one.</span>
+          <ChipInput value={profile.skills} onChange={(skills) => { update({ skills }); rescoreSoon(); }} placeholder="Add a skill, e.g. Excel" />
+        </label>
+
+        <details className="more" style={{ marginTop: 16 }}>
+          <summary>Summary, links, experience &amp; education <Icon name="chevronDown" size={16} /></summary>
+          <div className="stack" style={{ marginTop: 12 }}>
+            <label className="field">Short summary<textarea value={profile.summary} onChange={(e) => update({ summary: e.target.value })} /></label>
+            <div className="grid cols-2">
+              <label className="field">Website / portfolio<input value={profile.links.portfolio ?? ""} onChange={(e) => update({ links: { ...profile.links, portfolio: e.target.value } })} /></label>
+              <label className="field">GitHub<input value={profile.links.github ?? ""} onChange={(e) => update({ links: { ...profile.links, github: e.target.value } })} /></label>
+            </div>
+
+            <div>
+              <div className="row between"><h3 style={{ margin: 0 }}>Experience</h3><button className="btn sm" onClick={() => update({ experience: [...profile.experience, { title: "", company: "", period: "", summary: "" }] })}>Add job</button></div>
+              {profile.experience.length === 0 && <p className="muted small">None added.</p>}
+              {profile.experience.map((x, i) => (
+                <div key={i} className="row" style={{ marginTop: 8 }}>
+                  <input style={{ flex: "2 1 160px" }} placeholder="Job title" aria-label="Job title" value={x.title} onChange={(e) => setExp(i, { title: e.target.value })} />
+                  <input style={{ flex: "2 1 160px" }} placeholder="Company" aria-label="Company" value={x.company} onChange={(e) => setExp(i, { company: e.target.value })} />
+                  <input style={{ flex: "1 1 130px" }} placeholder="e.g. 2022 – now" aria-label="Period" value={x.period} onChange={(e) => setExp(i, { period: e.target.value })} />
+                  <button className="btn ghost icon" aria-label="Remove job" onClick={() => update({ experience: profile.experience.filter((_, j) => j !== i) })}><Icon name="trash" size={16} /></button>
+                </div>
+              ))}
+            </div>
+
+            <div>
+              <div className="row between"><h3 style={{ margin: 0 }}>Education</h3><button className="btn sm" onClick={() => update({ education: [...profile.education, { degree: "", institution: "", year: "" }] })}>Add degree</button></div>
+              {profile.education.length === 0 && <p className="muted small">None added.</p>}
+              {profile.education.map((x, i) => (
+                <div key={i} className="row" style={{ marginTop: 8 }}>
+                  <input style={{ flex: "2 1 160px" }} placeholder="Degree" aria-label="Degree" value={x.degree} onChange={(e) => setEdu(i, { degree: e.target.value })} />
+                  <input style={{ flex: "2 1 160px" }} placeholder="School / university" aria-label="Institution" value={x.institution} onChange={(e) => setEdu(i, { institution: e.target.value })} />
+                  <input style={{ flex: "1 1 80px" }} placeholder="Year" aria-label="Year" value={x.year} onChange={(e) => setEdu(i, { year: e.target.value })} />
+                  <button className="btn ghost icon" aria-label="Remove degree" onClick={() => update({ education: profile.education.filter((_, j) => j !== i) })}><Icon name="trash" size={16} /></button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </details>
       </div>
+
+      {hasProfile && (
+        <div style={{ marginTop: 18, textAlign: "right" }}>
+          <button
+            className="linkbtn muted small"
+            onClick={() => {
+              if (!confirm("Clear your profile (details, skills and the saved CV file)? Your jobs and applications are kept.")) return;
+              setState((s) => ({ ...s, profile: emptyState().profile }));
+              toast("Profile cleared.", { kind: "info" });
+            }}
+          >
+            Clear my profile
+          </button>
+        </div>
+      )}
     </>
   );
 }

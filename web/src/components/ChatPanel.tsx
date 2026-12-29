@@ -2,13 +2,14 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { askAssistant } from "../lib/assistant";
 import { hasAi } from "../lib/ai";
 import { nowIso, setState, uid, useStore } from "../lib/store";
+import { Icon } from "./icons";
 import type { ChatMessage } from "../lib/types";
 
 const SUGGESTIONS = [
-  "Find remote React developer jobs",
+  "Find jobs for me",
   "Show my best matches",
-  "What skills should I learn to get more matches?",
-  "Run the agents now",
+  "Which skills should I learn?",
+  "ঢাকায় accountant চাকরি খুঁজো",
 ];
 
 /** Very small, safe markdown: **bold**, links and line breaks. */
@@ -21,14 +22,27 @@ function renderText(text: string) {
   });
 }
 
-export function ChatPanel({ compact }: { compact?: boolean }) {
+const TOOL_LABELS: Record<string, string> = {
+  get_profile: "read your profile",
+  get_stats: "checked your stats",
+  search_jobs: "searched jobs",
+  list_matches: "looked at matches",
+  explain_match: "explained a match",
+  prepare_application: "prepared an application",
+  list_applications: "checked applications",
+  set_application_status: "updated an application",
+  update_preferences: "changed your preferences",
+  run_agents: "ran the AI team",
+};
+
+export function ChatPanel() {
   const chat = useStore((s) => s.chat);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
-  const end = useRef<HTMLDivElement>(null);
+  const box = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    end.current?.scrollIntoView({ behavior: "smooth" });
+    box.current?.scrollTo({ top: box.current.scrollHeight, behavior: "smooth" });
   }, [chat.length, busy]);
 
   const send = async (msg: string) => {
@@ -52,18 +66,22 @@ export function ChatPanel({ compact }: { compact?: boolean }) {
   return (
     <div className="chat">
       <div className="row between" style={{ marginBottom: 8 }}>
-        <span className={`badge ${hasAi() ? "good" : "warn"}`}>{hasAi() ? "AI mode" : "Basic mode (no API key)"}</span>
-        {chat.length > 0 && <button className="btn sm ghost" onClick={() => setState((s) => ({ ...s, chat: [] }))}>Clear chat</button>}
+        {hasAi() ? (
+          <span className="pill good"><Icon name="sparkles" size={12} />AI on</span>
+        ) : (
+          <span className="small muted">Simple mode. <a href="#/settings?tab=ai">Add an AI key</a> for full conversations.</span>
+        )}
+        {chat.length > 0 && <button className="btn sm ghost" onClick={() => setState((s) => ({ ...s, chat: [] }))}>New chat</button>}
       </div>
-      <div className="msgs">
+      <div className="msgs" ref={box}>
         {chat.length === 0 && (
-          <div className="stack" style={{ marginTop: compact ? 0 : 20 }}>
+          <div className="stack" style={{ marginTop: 12 }}>
             <div className="bubble assistant">
-              Hi! I'm your Career Assistant 👋 I can search jobs, explain matches, prepare applications and give career advice. Try one of these:
+              Hi! I can search jobs, explain why a job matches you, prepare applications and give career advice. Try one of these:
             </div>
             <div className="chips">
               {SUGGESTIONS.map((s) => (
-                <button key={s} className="btn sm" onClick={() => void send(s)}>{s}</button>
+                <button key={s} className="toggle-chip" onClick={() => void send(s)}>{s}</button>
               ))}
             </div>
           </div>
@@ -71,15 +89,14 @@ export function ChatPanel({ compact }: { compact?: boolean }) {
         {chat.map((m) => (
           <div key={m.id} className={`bubble ${m.role}`}>
             {renderText(m.text)}
-            {m.tools && m.tools.length > 0 && <div className="tools">🔧 {Array.from(new Set(m.tools)).join(", ")}</div>}
+            {m.tools && m.tools.length > 0 && <div className="tools">{Array.from(new Set(m.tools)).map((t) => TOOL_LABELS[t] ?? t).join(" · ")}</div>}
           </div>
         ))}
-        {busy && <div className="bubble assistant typing">Thinking and working…</div>}
-        <div ref={end} />
+        {busy && <div className="bubble assistant typing">Working on it…</div>}
       </div>
       <form onSubmit={onSubmit}>
-        <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Ask anything… e.g. “find Laravel jobs in Dhaka”" disabled={busy} />
-        <button className="btn primary" disabled={busy || !text.trim()}>Send</button>
+        <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Ask anything…" aria-label="Message" disabled={busy} />
+        <button className="btn primary icon" style={{ padding: "0 14px" }} disabled={busy || !text.trim()} aria-label="Send"><Icon name="send" /></button>
       </form>
     </div>
   );

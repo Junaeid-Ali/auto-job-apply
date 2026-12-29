@@ -5,8 +5,8 @@ export default function AssistantPage() {
     <>
       <div className="page-head">
         <div>
-          <h1>Career Assistant</h1>
-          <p className="muted">Chat in English, Bangla or Banglish. The assistant can search jobs, explain matches, prepare applications and change your settings for you.</p>
+          <h1>Assistant</h1>
+          <p className="muted">Ask for jobs, advice or help with an application. English, বাংলা or Banglish.</p>
         </div>
       </div>
       <div className="card">

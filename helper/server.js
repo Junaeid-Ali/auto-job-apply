@@ -1,4 +1,4 @@
-// AutoApply Local Helper — runs on YOUR computer and only listens on localhost.
+// AutoApply Desktop Helper — runs on YOUR computer and only listens on localhost.
 // Start it with:  npm start
 import http from "node:http";
 import { searchBdjobs, searchLinkedin } from "./sources.js";
@@ -115,10 +115,10 @@ function log(msg) {
 
 server.listen(PORT, "127.0.0.1", () => {
   console.log(`
-  ⚡ AutoApply Local Helper v${VERSION}
+  ⚡ AutoApply Desktop Helper v${VERSION}
   Listening on http://localhost:${PORT} (only this computer can connect)
 
-  Now open the AutoApply website → Settings → Local Helper → "Check connection".
+  Now open the AutoApply website → Settings → Desktop Helper → "Check again".
   Keep this window open while you use auto-apply. Press Ctrl+C to stop.
 `);
 });

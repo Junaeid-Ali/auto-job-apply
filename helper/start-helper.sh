@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# AutoApply Local Helper for macOS / Linux
+# AutoApply Desktop Helper for macOS / Linux
 cd "$(dirname "$0")" || exit 1
 if ! command -v node >/dev/null 2>&1; then
   echo "Node.js is not installed. Download it from https://nodejs.org and run this again."
