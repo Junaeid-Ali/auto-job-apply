@@ -1,0 +1,17 @@
+{
+  "name": "auto-job-apply-helper",
+  "version": "1.0.0",
+  "description": "Local Helper for AutoApply: searches BD Jobs / LinkedIn and fills in job applications in a real browser on your own computer.",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "setup": "npm install && npx playwright install chromium"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "playwright": "^1.66.1"
+  }
+}
